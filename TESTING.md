@@ -316,6 +316,14 @@ calliope sweep --corpus corpus/gst-medias.toml --title gst-medias --report runs/
 python3 -I tools/sweep-triage.py runs/fate-suite.json fate-suite \
   "master a988298b built with linux-full minus vaapi, pipewire and portal in release" triage/fate-suite.md
 ```
+`tools/sweep.sh <g2g checkout> <runs dir>` moves both checkouts to
+origin/master, builds them, runs both trees in decode and then seek mode at
+`--jobs 40`, and prints the scenarios whose class moved into a g2g class since
+the last finished run in `<runs dir>`, with both runs' revisions. Both checkouts
+must be clean. On the sweep host it runs detached, about 30 minutes:
+```
+setsid nohup ~/src/calliope-sweep/tools/sweep.sh ~/src/g2g-sweep ~/tmp/sweeps </dev/null >~/tmp/sweeps.log 2>&1 &
+```
 Volume: fate-suite 2221 files, 2411 scenarios (25 minutes at `--jobs 3`).
 gst-medias 218 files, 284 scenarios (6 minutes). One gst-medias file has a
 space in its name and is skipped. g2g-launch is linux-full in release. The
