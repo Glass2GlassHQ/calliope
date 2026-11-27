@@ -260,7 +260,8 @@ container inputs where both sides run a real demuxer.
 Decode compressed audio to normalized interleaved PCM and hash the whole stream
 (frame boundaries differ across decoders, so per-frame md5 is wrong). The
 bit-exact policy is per codec: opus cross-compares across libopus integer-api
-engines; flac is lossless and cross-compares everywhere (raw .flac + ogg-flac);
+engines, where a sweep accepts one s16 step per sample because two libopus
+builds round differently; flac is lossless and cross-compares everywhere (raw .flac + ogg-flac);
 ac3 / mp2 cross-compare ffmpeg vs g2g only (both decode through the same
 libavcodec, gstreamer may plug a52dec); AAC and vorbis (g2g decodes via
 symphonia) are not bit-exact across decoders, so they self-compare

@@ -206,7 +206,9 @@ format = "s16le"  # normalized sample format (default; or f32le)
 
 Only Opus is bit-exact across decoders, so it is the sole codec eligible for the
 cross-engine differential (ffmpeg is pinned to its `libopus` decoder to match
-gstreamer's `opusdec` and g2g's `OpusDec`). AAC is not bit-exact, so an AAC
+gstreamer's `opusdec` and g2g's `OpusDec`). Two libopus builds round some
+samples one s16 step apart, so a sweep files an Opus decode within one step of
+ffmpeg's as a reference quirk. AAC is not bit-exact, so an AAC
 `[audio]` scenario must use `[determinism]` (self-comparison); a cross-engine AAC
 differential is rejected at load. Audio wires into the differential and
 determinism modes only, not the video-geometry modes (encode / roundtrip /

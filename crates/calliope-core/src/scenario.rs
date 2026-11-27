@@ -479,7 +479,8 @@ impl SampleFormat {
 
 /// Input audio codec. Drives the ffmpeg decoder choice and records the
 /// bit-exact policy per codec:
-/// - Opus: identical across libopus-backed engines, differential.
+/// - Opus: differential against libopus, where sweeps accept one s16 step
+///   per sample, the rounding two libopus builds differ by.
 /// - Flac: lossless integer decode, differential across every engine.
 /// - Ac3 / Mp2: bit-exact only when every engine decodes through the same
 ///   libavcodec (ffmpeg's CLI and g2g's FFI); scenarios restrict `engines`

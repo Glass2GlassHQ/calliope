@@ -716,11 +716,49 @@ pub fn classify_seek(report: &ScenarioReport, g2g_stderr: &str) -> (TriageClass,
     }
 }
 
+// libopus builds round some float samples to s16 one step apart
+const LIBOPUS_BUILD_ROUNDING: i32 = 1;
+
+fn same_samples(expected: &[u8], decoded: &[u8], codec: AudioCodec) -> bool {
+    if codec != AudioCodec::Opus {
+        return expected == decoded;
+    }
+    let samples = |pcm: &[u8]| {
+        let (samples, _) = pcm.as_chunks::<PCM_SAMPLE_BYTES>();
+        samples
+            .iter()
+            .map(|bytes| i32::from(i16::from_le_bytes(*bytes)))
+            .collect::<Vec<_>>()
+    };
+    expected.len() == decoded.len()
+        && samples(expected)
+            .iter()
+            .zip(samples(decoded))
+            .all(|(expected, decoded)| (expected - decoded).abs() <= LIBOPUS_BUILD_ROUNDING)
+}
+
+fn only_libopus_rounding(report: &ScenarioReport) -> Result<bool> {
+    let pcm = |engine: &str| -> Result<Option<Vec<u8>>> {
+        let Some(entry) = report.runs.iter().find(|r| r.run.engine == engine) else {
+            return Ok(None);
+        };
+        Ok(match decoded_output(&entry.run)?.units {
+            Some(DecodedUnits::Pcm(pcm)) => Some(pcm),
+            _ => None,
+        })
+    };
+    Ok(match (pcm(REFERENCE_ENGINE)?, pcm(G2G_ENGINE)?) {
+        (Some(expected), Some(decoded)) => same_samples(&expected, &decoded, AudioCodec::Opus),
+        _ => false,
+    })
+}
+
 // classify g2g's PCM after a seek, which must start with ffmpeg's
 pub fn classify_audio_seek(
     reference: &DecodedOutput,
     g2g: &DecodedOutput,
     sample_frame_bytes: usize,
+    codec: AudioCodec,
 ) -> (TriageClass, String) {
     if matches!(outcome(g2g.run), Outcome::Crashed | Outcome::Hung) {
         return (TriageClass::G2gCrashOrHang, status_note(g2g.run));
@@ -745,7 +783,7 @@ pub fn classify_audio_seek(
     let first_difference = expected
         .chunks_exact(sample_frame_bytes)
         .zip(decoded.chunks_exact(sample_frame_bytes))
-        .position(|(expected, decoded)| expected != decoded);
+        .position(|(expected, decoded)| !same_samples(expected, decoded, codec));
     match first_difference {
         Some(frame) => (
             TriageClass::G2gDiverges,
@@ -1271,9 +1309,12 @@ pub async fn run(
                             let reference = engine_run(REFERENCE_ENGINE).map(decoded_output);
                             let g2g = engine_run(G2G_ENGINE).map(decoded_output);
                             match (reference.transpose()?, g2g.transpose()?) {
-                                (Some(reference), Some(g2g)) => {
-                                    classify_audio_seek(&reference, &g2g, sample_frame_bytes(audio))
-                                }
+                                (Some(reference), Some(g2g)) => classify_audio_seek(
+                                    &reference,
+                                    &g2g,
+                                    sample_frame_bytes(audio),
+                                    audio.codec,
+                                ),
                                 _ => (TriageClass::Agree, "an engine did not run".into()),
                             }
                         }
@@ -1288,7 +1329,17 @@ pub async fn run(
                     let (scenario, report) = case_reports.remove(0);
                     let g2g_run = report.runs.iter().find(|r| r.run.engine == G2G_ENGINE);
                     let stderr = g2g_run.map(|r| run_stderr(&r.run)).unwrap_or_default();
-                    let (class, note) = classify(&report, &stderr);
+                    let (mut class, mut note) = classify(&report, &stderr);
+                    let opus = scenario
+                        .audio
+                        .is_some_and(|audio| audio.codec == AudioCodec::Opus);
+                    if class == TriageClass::G2gDiverges && opus && only_libopus_rounding(&report)?
+                    {
+                        class = TriageClass::ReferenceQuirk;
+                        note = format!(
+                            "Opus within {LIBOPUS_BUILD_ROUNDING} s16 step of {REFERENCE_ENGINE}'s libopus build"
+                        );
+                    }
                     let reproduced = g2g_run.is_some().then_some(scenario);
                     (class, note, reproduced, report)
                 }
@@ -2226,6 +2277,7 @@ mod tests {
                 &decoded_pcm(&decoded, &expected),
                 &decoded_pcm(&decoded, g2g),
                 frame_bytes,
+                AudioCodec::Flac,
             )
         };
         // g2g decodes to the end, only ffmpeg's samples are compared
@@ -2262,7 +2314,13 @@ mod tests {
             units: None,
         };
         assert_eq!(
-            classify_audio_seek(&decoded_pcm(&decoded, &expected), &unseekable, frame_bytes).0,
+            classify_audio_seek(
+                &decoded_pcm(&decoded, &expected),
+                &unseekable,
+                frame_bytes,
+                AudioCodec::Flac
+            )
+            .0,
             TriageClass::UnsupportedCodec
         );
         // a target past the last sample either engine decodes is no disagreement
@@ -2278,8 +2336,42 @@ mod tests {
             units: None,
         };
         assert_eq!(
-            classify_audio_seek(&no_reference, &no_g2g, frame_bytes).0,
+            classify_audio_seek(&no_reference, &no_g2g, frame_bytes, AudioCodec::Flac).0,
             TriageClass::Agree
+        );
+    }
+
+    #[test]
+    fn opus_samples_one_step_apart_match_and_two_steps_apart_do_not() {
+        let pcm = |samples: &[i16]| -> Vec<u8> {
+            samples
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect()
+        };
+        let expected = pcm(&[100, -100, 0, 7]);
+        let rounded = pcm(&[101, -101, 0, 7]);
+        assert!(same_samples(&expected, &rounded, AudioCodec::Opus));
+        assert!(!same_samples(&expected, &rounded, AudioCodec::Flac));
+        assert!(!same_samples(
+            &expected,
+            &pcm(&[102, -100, 0, 7]),
+            AudioCodec::Opus
+        ));
+        assert!(!same_samples(
+            &expected,
+            &pcm(&[100, -100, 0]),
+            AudioCodec::Opus
+        ));
+        let decoded = run(G2G_ENGINE, RunStatus::Ok, Some(GOOD));
+        assert_eq!(
+            classify_audio_seek(
+                &decoded_pcm(&decoded, &expected),
+                &decoded_pcm(&decoded, &rounded),
+                2 * PCM_SAMPLE_BYTES,
+                AudioCodec::Opus,
+            ),
+            (TriageClass::Agree, String::new())
         );
     }
 
