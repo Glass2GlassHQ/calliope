@@ -864,6 +864,41 @@ flvmux, matroskamux and mp4mux, `mkv/test7_cut.mkv` through mp4mux,
 `aac/al04sf_48.mp4` through mpegtsmux and `webm/opus_vp9-alpha.webm` Opus
 through mp4mux. Bugs 75-81 cover the rest of the pairs this sweep found.
 
+### 24. CoT differential (jmisb KlvToCot)
+`calliope cot-diff` builds one ST 0601 local set per case in
+`scenarios/cot-jmisb-diff.toml` with jmisb's encoder, then converts the packets
+to CoT twice: jmisb 1.12.0 `KlvToCot` (the ST 0805 reference) and g2g
+`filesrc caps=meta/x-klv ! cotsink spi=true`, whose datagrams are caught on a
+loopback UDP socket. Both engines' XML is flattened by the same Java DOM code
+into `element/path@attribute` values and paired by case (the tag 2 time the
+harness assigns) and event kind (platform track or SPI). Numbers compare
+within g2g's printed precision, and one tag 15 step for `hae`. Every intended
+difference has an `[[allow]]` entry with its reason, and an entry no
+difference uses fails the run. Both engines get the scenario's `uid`, jmisb
+through its platform uid override, since jmisb otherwise derives
+`<designation>_<mission>`.
+
+g2g converts an MSL height (tags 15, 42, 25) to HAE with the EGM96 geoid,
+jmisb passes MSL through. That `hae` difference is allowed only where g2g
+minus jmisb equals jmisb's own bicubic EGM96 geoid height
+(`org.jmisb.elevation.geoid.Geoid`, unreleased, built by `fetch.sh` from a
+pinned commit) within 1 m. Cases at the geoid low south of India, the high
+over New Guinea, the Andes, the dateline and both poles exercise the grid.
+```
+eval "$(tools/jmisb/fetch.sh)"     # jars into ~/.cache/calliope/jmisb, sha1/sha256-checked
+CALLIOPE_G2G_LAUNCH=<g2g-launch built with udp-egress> calliope cot-diff --report runs/cot-diff.json
+```
+Volume: 25 cases (MSL-only, tag 75, tag 104, tag 78, target with and without
+CE90/LE90, frame-center fallback, uid fallbacks, azimuth wrap, missing time
+or position, seven geoid locations). Result at g2g master 1dea31c6: pass, no
+unallowed difference. The largest geoid offset error is 0.94 m (New Guinea
+SPI target and the Indian Ocean low), from g2g's 1 degree grid against
+jmisb's bicubic 15 minute one.
+
+Found and fixed in g2g: the platform event uid and the SPI `p-p` link uid
+disagreed when tags 10 and 3 were present, so the SPI linked to a track that
+did not exist, and the sensor cone had no `model` (tag 11).
+
 ## Bugs found
 
 Bugs 1-3 were found by coverage-guided fuzzing (technique 8), bug 4 by the audio

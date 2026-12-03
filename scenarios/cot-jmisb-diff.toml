@@ -1,0 +1,195 @@
+# g2g cotsink against jmisb KlvToCot (ST 0805) on the same ST 0601 packets.
+# Run with `calliope cot-diff`, see TESTING.md technique 24.
+id = "cot-jmisb-diff"
+# the track uid for both engines: g2g's `uid` property, jmisb's platform uid override. Without
+# the override jmisb derives `<designation>_<mission>` from tags 10 and 3, which g2g never does.
+uid = "jmisb"
+# jmisb ConversionConfiguration defaults: type a-f-A, 5 s stale
+g2g-properties = ["cot-type=a-f-A", "stale-seconds=5", "spi=true"]
+
+# g2g prints lat/lon with 6 decimals and the rest with 1, jmisb prints full doubles
+# and event times in milliseconds. hae allows one tag 15 step (19900 m / 65535).
+[tolerance]
+"event/point@lat" = 6e-7
+"event/point@lon" = 6e-7
+"event/point@hae" = 0.31
+"event/point@ce" = 0.06
+"event/point@le" = 0.06
+"event/detail/sensor@azimuth" = 0.06
+"event/detail/sensor@fov" = 0.06
+"event/detail/sensor@vfov" = 0.06
+"event/detail/sensor@range" = 0.06
+"event@time" = 1000
+"event@start" = 1000
+"event@stale" = 1000
+
+[[case]]
+name = "msl-only"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 5 = 87.3, 18 = 46.3, 16 = 30.0, 17 = 20.0, 21 = 5000.0, 23 = 60.18, 24 = 24.84, 25 = 12.0 }
+
+[[case]]
+name = "ellipsoid-75"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 75 = 1218.0 }
+
+[[case]]
+name = "ellipsoid-104"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 104 = 1218.5 }
+
+[[case]]
+name = "ellipsoid-75-without-msl"
+tags = { 13 = -33.8688, 14 = 151.2093, 75 = 450.0 }
+
+[[case]]
+name = "no-altitude"
+tags = { 13 = 60.176822, 14 = 24.828835 }
+
+[[case]]
+name = "no-position"
+tags = { 15 = 1200.0, 3 = "M1", 10 = "Predator" }
+
+[[case]]
+name = "spi-target-with-error"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 23 = 60.18, 24 = 24.84, 25 = 12.0, 40 = 60.1, 41 = 24.9, 42 = 15.0, 45 = 21.46, 46 = 16.45 }
+
+[[case]]
+name = "spi-target-without-error"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 40 = 60.1, 41 = 24.9, 42 = 15.0 }
+
+[[case]]
+name = "spi-target-without-elevation"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 23 = 60.18, 24 = 24.84, 25 = 12.0, 40 = 60.1, 41 = 24.9 }
+
+[[case]]
+name = "spi-frame-center-with-error"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 23 = 60.18, 24 = 24.84, 25 = 12.0, 45 = 21.46, 46 = 16.45 }
+
+[[case]]
+name = "spi-frame-center-ellipsoid-78"
+tags = { 3 = "M1", 10 = "Predator", 11 = "EO Nose", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 23 = 60.18, 24 = 24.84, 25 = 12.0, 78 = 45.0 }
+
+[[case]]
+name = "spi-without-sensor-name"
+tags = { 3 = "M1", 10 = "Predator", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 23 = 60.18, 24 = 24.84, 25 = 12.0 }
+
+[[case]]
+name = "uid-fallback"
+tags = { 11 = "IR Turret", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 23 = 60.18, 24 = 24.84, 25 = 12.0 }
+
+[[case]]
+name = "mission-without-designation"
+tags = { 3 = "M7", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0 }
+
+[[case]]
+name = "designation-without-mission"
+tags = { 10 = "Reaper", 13 = 60.176822, 14 = 24.828835, 15 = 1200.0 }
+
+[[case]]
+name = "azimuth-wraps-past-north"
+tags = { 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 5 = 300.0, 18 = 100.0, 21 = 68590.98 }
+
+[[case]]
+name = "heading-without-relative-azimuth"
+tags = { 13 = 60.176822, 14 = 24.828835, 15 = 1200.0, 5 = 300.0, 16 = 54.9 }
+
+[[case]]
+name = "geoid-indian-ocean-low"
+tags = { 11 = "EO Nose", 13 = 4.7, 14 = 78.8, 15 = 1500.0, 40 = 4.5, 41 = 78.8, 42 = 250.0 }
+
+[[case]]
+name = "geoid-new-guinea-high"
+tags = { 11 = "EO Nose", 13 = -5.0, 14 = 147.5, 15 = 1500.0, 40 = -4.8, 41 = 147.5, 42 = 250.0 }
+
+[[case]]
+name = "geoid-andes-gradient"
+tags = { 11 = "EO Nose", 13 = -20.3, 14 = -69.7, 15 = 1500.0, 40 = -20.1, 41 = -69.7, 42 = 250.0 }
+
+[[case]]
+name = "geoid-dateline-east"
+tags = { 11 = "EO Nose", 13 = -15.5, 14 = 179.95, 15 = 1500.0, 40 = -15.3, 41 = 179.95, 42 = 250.0 }
+
+[[case]]
+name = "geoid-dateline-west"
+tags = { 11 = "EO Nose", 13 = -15.5, 14 = -179.95, 15 = 1500.0, 40 = -15.3, 41 = -179.95, 42 = 250.0 }
+
+[[case]]
+name = "geoid-near-north-pole"
+tags = { 11 = "EO Nose", 13 = 89.9, 14 = 45.0, 15 = 1500.0, 40 = 89.7, 41 = 45.0, 42 = 250.0 }
+
+[[case]]
+name = "geoid-near-south-pole"
+tags = { 11 = "EO Nose", 13 = -89.9, 14 = -120.0, 15 = 1500.0, 40 = -89.7, 41 = -120.0, 42 = 250.0 }
+
+[[case]]
+name = "no-timestamp"
+timestamp = false
+tags = { 13 = 60.176822, 14 = 24.828835, 15 = 1200.0 }
+
+[[allow]]
+attribute = "event@how"
+event = "platform"
+reason = "g2g writes m-g (machine, GPS) like pytak, jmisb m-p"
+
+[[allow]]
+attribute = "event/detail/_flow-tags_*"
+reason = "jmisb stamps its own wall-clock conversion time, g2g writes no flow tags"
+
+[[allow]]
+attribute = "event/detail/contact*"
+event = "platform"
+reason = "g2g adds an ATAK callsign, jmisb writes none"
+
+[[allow]]
+attribute = "event/detail/track*"
+event = "platform"
+reason = "g2g adds the platform heading as track course, jmisb writes none"
+
+[[allow]]
+attribute = "event/detail/remarks*"
+event = "platform"
+reason = "g2g adds frame center, mission and security marking as remarks, jmisb writes none"
+
+[[allow]]
+attribute = "event/point@ce"
+event = "spi"
+cases = ["spi-frame-center-with-error"]
+reason = "tags 45/46 describe the target location, so g2g applies them only at a target point, jmisb also at the frame center"
+
+[[allow]]
+attribute = "event/point@le"
+event = "spi"
+cases = ["spi-frame-center-with-error"]
+reason = "tags 45/46 describe the target location, so g2g applies them only at a target point, jmisb also at the frame center"
+
+[[allow]]
+attribute = "event/point@hae"
+event = "spi"
+cases = ["spi-frame-center-ellipsoid-78"]
+reason = "g2g uses frame center HAE (tag 78) for the SPI point, jmisb the MSL elevation (tag 25)"
+
+[[allow]]
+attribute = "event/detail/sensor"
+event = "platform"
+reason = "jmisb writes a <sensor/> element even when the set has no sensor fields, g2g omits it"
+
+[[allow]]
+attribute = "event/point*"
+event = "platform"
+cases = ["no-altitude"]
+reason = "CoT requires a point, so g2g writes one with the unknown hae, jmisb drops the point"
+
+[[allow]]
+attribute = "event"
+event = "platform"
+cases = ["no-position", "no-timestamp"]
+reason = "CoT requires lat, lon and time, so g2g sends no event, jmisb sends one without them"
+
+[[allow]]
+attribute = "event"
+event = "spi"
+cases = ["azimuth-wraps-past-north", "designation-without-mission", "ellipsoid-104", "ellipsoid-75", "ellipsoid-75-without-msl", "heading-without-relative-azimuth", "mission-without-designation", "no-altitude", "no-position", "no-timestamp"]
+reason = "a set without a complete target location or frame center has no SPI point, so g2g sends no SPI event, jmisb sends one without a point"
+
+[[allow]]
+attribute = "event/point@hae"
+geoid-tolerance = 1.0
+reason = "with no ellipsoid tag g2g adds the EGM96 geoid height to the MSL value (tags 15, 42, 25), jmisb passes MSL through; g2g minus jmisb must equal jmisb's bicubic geoid height within 1 m"

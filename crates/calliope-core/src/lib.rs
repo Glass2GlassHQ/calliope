@@ -5,6 +5,7 @@
 
 pub mod compare;
 pub mod corpus;
+pub mod cot_diff;
 pub mod engine;
 pub mod fault;
 pub mod fluster;

@@ -108,6 +108,9 @@ chain, and caps fields only one engine models are reported as informational, and
 only a caps conflict on a link both engines built (or a differing artifact, or a
 failed run) exits non-zero.
 
+To compare g2g's Cursor-on-Target output with jmisb's `KlvToCot` on generated
+ST 0601 packets, run `calliope cot-diff` (TESTING.md technique 24).
+
 To hunt g2g decoder crashes at volume, build g2g under AddressSanitizer and fuzz
 it. ASan intercepts malloc process-wide, so a heap overflow / use-after-free in
 g2g's own code or the system libav it calls aborts loudly instead of corrupting

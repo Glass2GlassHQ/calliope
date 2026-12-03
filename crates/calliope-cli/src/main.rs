@@ -1,4 +1,5 @@
 mod canary;
+mod cot;
 mod parity;
 mod sweep;
 
@@ -104,6 +105,16 @@ enum Command {
         /// the gst-launch pipeline, quoted as one argument
         pipeline: String,
         #[arg(long, default_value = "runs/gst-parity")]
+        workdir: PathBuf,
+        /// write a JSON report here
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
+    /// run g2g cotsink and jmisb KlvToCot on the scenario's ST 0601 packets and diff the CoT events
+    CotDiff {
+        #[arg(default_value = "scenarios/cot-jmisb-diff.toml")]
+        scenario: PathBuf,
+        #[arg(long, default_value = "runs/cot-diff")]
         workdir: PathBuf,
         /// write a JSON report here
         #[arg(long)]
@@ -456,6 +467,23 @@ async fn main() -> Result<ExitCode> {
         } => {
             let out = parity::run(&pipeline, &workdir)?;
             parity::print_summary(&out);
+            if let Some(path) = report {
+                std::fs::write(&path, serde_json::to_vec_pretty(&out)?)?;
+                println!("report: {}", path.display());
+            }
+            Ok(if out.passed() {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            })
+        }
+        Command::CotDiff {
+            scenario,
+            workdir,
+            report,
+        } => {
+            let out = cot::run(&scenario, &workdir)?;
+            cot::print_summary(&out);
             if let Some(path) = report {
                 std::fs::write(&path, serde_json::to_vec_pretty(&out)?)?;
                 println!("report: {}", path.display());
