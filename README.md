@@ -402,6 +402,17 @@ listens. The `faulted` tier runs self-hosted streams through injected network
 faults. The status page shows each tier as its own table, so faulted uptime never
 counts toward the self-hosted numbers.
 
+With a `[rotation]` section, every row names a `group` and only the current
+group runs. A group runs for `days-per-group` days, then the next one, changing
+at `change-hour-utc`. At the change the canary exits and systemd restarts it with
+the next group. An incident still open on a row that stopped running closes with
+`"stopped": true`, and its alert reads "stopped running while down", not "up
+again". An idle row has `up_now` null and `next_start` set to the time its group
+runs next, and the page shows "idle until" that time. A row that reads back what
+another row publishes must share that row's group. The deployed config runs seven
+groups of seven rows for two days each, changing at 12:00 UTC so that each run
+spans two midnights.
+
 The canary refuses to start unless `G2G_COMMIT` names the g2g commit its
 `g2g-launch` was built from. The commit is `g2g_commit` in `status.json` and is
 shown on the page. Each pipeline entry carries its `launch` line: the page lists
@@ -675,7 +686,7 @@ so a restart sends nothing twice, and its first run marks the closed history as 
 
 ### EC2
 
-The canary runs on a c7a.xlarge (4 x86-64 vCPU, 8 GB) with the Fedora Cloud 43
+The canary runs on a t3.small (2 x86-64 vCPU, 2 GB) with the Fedora Cloud 43
 x86_64 AMI from fedoraproject.org/cloud/download, default user `fedora`, a 20 GB
 gp3 root volume, and a security group that allows inbound ssh only. Every
 pipeline pulls outbound and mediamtx binds loopback.

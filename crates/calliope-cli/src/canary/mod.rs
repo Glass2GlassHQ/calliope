@@ -33,7 +33,10 @@ pub async fn run(config_path: &Path) -> Result<()> {
     let g2g_commit = std::env::var("G2G_COMMIT")
         .context("G2G_COMMIT must name the g2g commit g2g-launch was built from")?;
     ensure!(!g2g_commit.is_empty(), "G2G_COMMIT is empty");
-    let config = Arc::new(CanaryConfig::load(config_path)?);
+    let all_rows = Arc::new(CanaryConfig::load(config_path)?);
+    let started = unix_now();
+    let active_group = all_rows.active_group(started);
+    let config = Arc::new(all_rows.active_at(started));
     let stderr_dir = config.log_dir.join(STDERR_DIR);
     std::fs::create_dir_all(&stderr_dir)
         .with_context(|| format!("create {}", stderr_dir.display()))?;
@@ -46,7 +49,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
         })
         .collect::<Result<Vec<SharedState>>>()?;
     let mut open_incidents = OpenIncidents::load(&config.log_dir)?;
-    open_incidents.close_unconfigured(&config.pipelines, unix_now())?;
+    open_incidents.close_stopped(&config.pipelines, started)?;
     let open_incidents = Arc::new(Mutex::new(open_incidents));
     let mut unrecovered = Vec::with_capacity(states.len());
     let mut supervisors: FuturesUnordered<_> = states
@@ -65,7 +68,6 @@ pub async fn run(config_path: &Path) -> Result<()> {
         })
         .collect();
     let fault_schedule = schedule::fault_schedule();
-    let started = unix_now();
     let recording_rows = config
         .pipelines
         .iter()
@@ -81,7 +83,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     let status_requests = Arc::new(Notify::new());
     let mut status_writer = tokio::spawn(write_status_on_request(
-        Arc::clone(&config),
+        all_rows,
         Arc::clone(&open_incidents),
         g2g_commit,
         Arc::clone(&status_requests),
@@ -98,6 +100,14 @@ pub async fn run(config_path: &Path) -> Result<()> {
     }
     let shutdown = shutdown_signal();
     tokio::pin!(shutdown);
+    // systemd restarts the canary, which then runs the next group
+    let group_ends = async {
+        match active_group {
+            Some(active) => tokio::time::sleep(until_unix(active.until, SystemTime::now())).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::pin!(group_ends);
     loop {
         let until_judged = until_unix(recovery_window.end, SystemTime::now());
         tokio::select! {
@@ -128,6 +138,7 @@ pub async fn run(config_path: &Path) -> Result<()> {
                 }
             }
             signal = &mut shutdown => return signal,
+            () = &mut group_ends => return Ok(()),
         }
     }
 }

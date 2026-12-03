@@ -6,11 +6,19 @@ stall-secs = 30
 # a recording row writes its files under <recordings-dir>/<id>, the canary deletes each one that passes its checks
 recordings-dir = "canary-out/recordings"
 
+# seven groups of seven rows, each group runs for two days, so every row runs every two weeks.
+# groups change at noon utc, so each run spans two midnights, when public streams reset and canary-update installs the new image.
+# rows that feed or read each other share a group
+[rotation]
+days-per-group = 2
+change-hour-utc = 12
+
 # self-hosted: mediamtx and the feeder on the same host, a failure here is g2g's
 # rows that decode a feeder clip end in `checksumsink name=video`, matched against its table
 
 [[pipeline]]
 id = "baseline-rtsp"
+group = 0
 tier = "self-hosted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/baseline ! decodebin ! checksumsink name=video"
 video-sink = "video"
@@ -18,6 +26,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 
 [[pipeline]]
 id = "baseline-hls"
+group = 0
 tier = "self-hosted"
 launch = "hlssrc location=http://127.0.0.1:18888/baseline/index.m3u8 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -26,6 +35,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # the feeder is the srt and rist caller, g2g's srtsrc and ristsrc only listen
 [[pipeline]]
 id = "baseline-srt"
+group = 0
 tier = "self-hosted"
 launch = "srtsrc address=127.0.0.1 port=18890 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -34,6 +44,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # ffmpeg's librist sends the simple profile, a non-g2g peer
 [[pipeline]]
 id = "baseline-rist"
+group = 1
 tier = "self-hosted"
 launch = "ristsrc address=127.0.0.1 port=18894 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -41,6 +52,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 
 [[pipeline]]
 id = "baseline-webrtc"
+group = 1
 tier = "self-hosted"
 launch = "whepsrc location=http://127.0.0.1:18889/baseline/whep ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -48,6 +60,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 
 [[pipeline]]
 id = "hevc-rtsp"
+group = 2
 tier = "self-hosted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/hevc ! h265parse ! avdec_h265 ! checksumsink name=video"
 video-sink = "video"
@@ -56,6 +69,7 @@ expect-hashes = "/etc/canary/hashes/hevc.txt"
 # mediamtx carries av1 and vp9 to a reader over webrtc and rtsp, and g2g's rtspsrc reads only h264 and h265
 [[pipeline]]
 id = "av1-webrtc"
+group = 2
 tier = "self-hosted"
 launch = "whepsrc location=http://127.0.0.1:18889/av1/whep video-codec=av1 ! av1parse ! avdec_av1 ! checksumsink name=video"
 video-sink = "video"
@@ -63,6 +77,7 @@ expect-hashes = "/etc/canary/hashes/av1.txt"
 
 [[pipeline]]
 id = "vp9-webrtc"
+group = 2
 tier = "self-hosted"
 launch = "whepsrc location=http://127.0.0.1:18889/vp9-opus/whep video-codec=vp9 ! avdec_vp9 ! checksumsink name=video"
 video-sink = "video"
@@ -71,12 +86,14 @@ expect-hashes = "/etc/canary/hashes/vp9.txt"
 # audio only: the config takes no audio-sink without a video-sink
 [[pipeline]]
 id = "opus-webrtc"
+group = 2
 tier = "self-hosted"
 launch = "whepsrc location=http://127.0.0.1:18889/vp9-opus/whep media=audio ! opusdec ! fakesink"
 
 # audio and video decoded together: the audio sink turns on the a/v drift check
 [[pipeline]]
 id = "h264-aac-rtsp"
+group = 3
 tier = "self-hosted"
 launch = "uridecodebin uri=rtsp://127.0.0.1:18554/h264-aac name=d d.video_0 ! checksumsink name=video d.audio_0 ! checksumsink name=audio"
 video-sink = "video"
@@ -85,6 +102,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 
 [[pipeline]]
 id = "h264-aac-hls"
+group = 3
 tier = "self-hosted"
 launch = "uridecodebin uri=http://127.0.0.1:18888/h264-aac/index.m3u8 name=d d.video_0 ! checksumsink name=video d.audio_0 ! checksumsink name=audio"
 video-sink = "video"
@@ -94,6 +112,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # the switching clip changes size and frame rate at an idr with a new sps, the decoder must follow both
 [[pipeline]]
 id = "switching-rtsp"
+group = 4
 tier = "self-hosted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/switching ! decodebin ! checksumsink name=video"
 video-sink = "video"
@@ -105,11 +124,13 @@ expect-hashes = "/etc/canary/hashes/switching.txt"
 
 [[pipeline]]
 id = "egress-rtmp-publish"
+group = 0
 tier = "self-hosted"
 launch = "videotestsrc pattern=moving-bar ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software pass=quant quantizer=0 ! h264parse ! flvmux ! rtmpsink location=rtmp://127.0.0.1:18935/egress-rtmp"
 
 [[pipeline]]
 id = "egress-rtmp-play"
+group = 0
 tier = "self-hosted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/egress-rtmp ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -118,6 +139,7 @@ expect-hashes = "/etc/canary/hashes/moving-bar.txt"
 # dash-if livesim2 in g2g-canary-livesim2 loops its testpic_2s asset as live cmaf with 64-bit media times
 [[pipeline]]
 id = "dash-livesim2"
+group = 4
 tier = "self-hosted"
 launch = "dashsrc location=http://127.0.0.1:18900/livesim2/testpic_2s/Manifest.mpd ! fmp4demux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -125,6 +147,7 @@ video-sink = "video"
 # a new period every minute
 [[pipeline]]
 id = "dash-livesim2-multiperiod"
+group = 4
 tier = "self-hosted"
 launch = "dashsrc location=http://127.0.0.1:18900/livesim2/periods_60/testpic_2s/Manifest.mpd ! fmp4demux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -136,6 +159,7 @@ video-sink = "video"
 # live555 moves its rtp timestamps once when mediamtx's first sender report arrives, so a run that starts with the proxy can see one backward pts
 [[pipeline]]
 id = "peers-live555-rtsp"
+group = 5
 tier = "self-hosted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18570/proxyStream ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -144,11 +168,13 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # live555's rtsp client pulls g2g's rtspserversink, a second row reads it back through the proxy
 [[pipeline]]
 id = "peers-live555-serve"
+group = 5
 tier = "self-hosted"
 launch = "videotestsrc pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software bitrate=300000 ! h264parse ! rtspserversink address=127.0.0.1 port=18571"
 
 [[pipeline]]
 id = "peers-live555-serve-play"
+group = 5
 tier = "self-hosted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18572/proxyStream ! h264parse ! avdec_h264 ! checksumsink name=video"
 note = "The live555 proxy shifts its RTP timestamps by a few ms when the first sender report from g2g's rtspserversink arrives. After every canary start this row sees one backward pts, which shows as a one-minute timestamps incident. It does not happen mid-run."
@@ -157,11 +183,13 @@ video-sink = "video"
 # g2g's rtmpsink publishes into nginx-rtmp, which pushes the stream to g2g's rtmpsrc listener
 [[pipeline]]
 id = "peers-rtmp-publish"
+group = 5
 tier = "self-hosted"
 launch = "videotestsrc pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software bitrate=300000 ! h264parse ! flvmux ! rtmpsink location=rtmp://127.0.0.1:18936/egress/egress"
 
 [[pipeline]]
 id = "peers-rtmp-publish-play"
+group = 5
 tier = "self-hosted"
 launch = "rtmpsrc address=127.0.0.1 port=18937 ! flvdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -169,6 +197,7 @@ video-sink = "video"
 # ffmpeg publishes the baseline clip into nginx-rtmp, which pushes it to g2g's rtmpsrc listener
 [[pipeline]]
 id = "peers-rtmp-push"
+group = 5
 tier = "self-hosted"
 launch = "rtmpsrc address=127.0.0.1 port=18938 ! flvdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -177,11 +206,13 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # g2g's srtsink calls srt-live-transmit, which calls g2g's srtsrc listener
 [[pipeline]]
 id = "peers-srt-publish"
+group = 6
 tier = "self-hosted"
 launch = "videotestsrc pattern=ball ! video/x-raw,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software bitrate=300000 ! mpegtsmux ! srtsink host=127.0.0.1 port=18950"
 
 [[pipeline]]
 id = "peers-srt-play"
+group = 6
 tier = "self-hosted"
 launch = "srtsrc address=127.0.0.1 port=18951 keep-listening=true ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -192,11 +223,13 @@ video-sink = "video"
 
 [[pipeline]]
 id = "peers-janus-publish"
+group = 6
 tier = "self-hosted"
 launch = "multifilesrc location=/usr/share/g2g-canary/clips/moving-bar/%02d.h264 loop=true framerate=30/1 ! h264parse ! clocksync ! janusvrsink janus-endpoint=ws://127.0.0.1:18960 room-id=1 feed-id=1"
 
 [[pipeline]]
 id = "peers-janus-play"
+group = 6
 tier = "self-hosted"
 launch = "janusvrsrc name=s janus-endpoint=ws://127.0.0.1:18960 room-id=1 feed-id=1 s. ! h264parse ! avdec_h264 ! checksumsink name=video s. ! fakesink"
 video-sink = "video"
@@ -204,11 +237,13 @@ expect-hashes = "/etc/canary/hashes/moving-bar.txt"
 
 [[pipeline]]
 id = "peers-livekit-publish"
+group = 6
 tier = "self-hosted"
 launch = "multifilesrc location=/usr/share/g2g-canary/clips/moving-bar/%02d.h264 loop=true framerate=30/1 ! h264parse ! clocksync ! livekitsink url=ws://127.0.0.1:18970 room=canary identity=publisher api-key=canary api-secret=g2g-canary-loopback-only-livekit-secret"
 
 [[pipeline]]
 id = "peers-livekit-play"
+group = 6
 tier = "self-hosted"
 launch = "livekitsrc name=s url=ws://127.0.0.1:18970 room=canary identity=reader api-key=canary api-secret=g2g-canary-loopback-only-livekit-secret s. ! h264parse ! avdec_h264 ! checksumsink name=video s. ! fakesink"
 video-sink = "video"
@@ -219,6 +254,7 @@ expect-hashes = "/etc/canary/hashes/moving-bar.txt"
 
 [[pipeline]]
 id = "faulted-hls"
+group = 0
 tier = "faulted"
 launch = "hlssrc location=http://127.0.0.1:19888/faulted/index.m3u8 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -226,6 +262,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 
 [[pipeline]]
 id = "faulted-srt"
+group = 0
 tier = "faulted"
 launch = "srtsrc address=127.0.0.1 port=18892 keep-listening=true lossmaxttl=20 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -233,6 +270,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 
 [[pipeline]]
 id = "faulted-rist"
+group = 1
 tier = "faulted"
 launch = "ristsrc address=127.0.0.1 port=18896 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -241,6 +279,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # the same path over webrtc, mediamtx's udp port is inside the faults too
 [[pipeline]]
 id = "faulted-webrtc"
+group = 1
 tier = "faulted"
 launch = "whepsrc location=http://127.0.0.1:19889/faulted/whep reconnect=1000 reconnect-backoff-max=1000 ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -249,6 +288,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # the same path through gst-rtsp-server, a second rtsp implementation
 [[pipeline]]
 id = "faulted-rtsp-gst"
+group = 5
 tier = "faulted"
 launch = "rtspsrc location=rtsp://127.0.0.1:19555/faulted stall-timeout=5000 reconnect=20 reconnect-backoff-max=1000 ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -257,6 +297,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # audio and video, for the drift after each recovery
 [[pipeline]]
 id = "faulted-h264-aac-rtsp"
+group = 3
 tier = "faulted"
 launch = "rtspsrc name=s location=rtsp://127.0.0.1:19554/faulted-av stall-timeout=5000 reconnect=20 reconnect-backoff-max=1000 s. ! h264parse ! avdec_h264 ! checksumsink name=video s. ! aacparse ! avdec_aac ! checksumsink name=audio"
 video-sink = "video"
@@ -267,6 +308,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # splitmuxsink writes a new mp4 every recording-segment-secs, the canary fills in {recording-location} and {recording-max-size-time} for each run
 [[pipeline]]
 id = "faulted-rtsp-record"
+group = 6
 tier = "faulted"
 launch = "rtspsrc location=rtsp://127.0.0.1:19554/faulted stall-timeout=5000 reconnect=20 reconnect-backoff-max=1000 ! h264parse ! tee name=t ! splitmuxsink location={recording-location} max-size-time={recording-max-size-time} t. ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -278,12 +320,14 @@ recording-segment-secs = 60
 
 [[pipeline]]
 id = "egress-faulted-rtsp-publish"
+group = 1
 tier = "faulted"
 launch = "videotestsrc pattern=moving-bar ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software pass=quant quantizer=0 ! h264parse ! rtspclientsink location=rtsp://127.0.0.1:19554/egress-faulted-rtsp protocols=tcp reconnect=1000 reconnect-backoff-max=1000"
 checked-by = "egress-faulted-rtsp-read"
 
 [[pipeline]]
 id = "egress-faulted-rtsp-read"
+group = 1
 tier = "faulted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/egress-faulted-rtsp stall-timeout=5000 reconnect=120 reconnect-backoff-max=1000 ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -291,12 +335,14 @@ expect-hashes = "/etc/canary/hashes/moving-bar.txt"
 
 [[pipeline]]
 id = "egress-faulted-whip-publish"
+group = 2
 tier = "faulted"
 launch = "videotestsrc pattern=moving-bar ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software pass=quant quantizer=0 ! h264parse ! whipsink location=http://127.0.0.1:19889/egress-faulted-whip/whip reconnect=1000 reconnect-backoff-max=1000"
 checked-by = "egress-faulted-whip-read"
 
 [[pipeline]]
 id = "egress-faulted-whip-read"
+group = 2
 tier = "faulted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/egress-faulted-whip stall-timeout=5000 reconnect=120 reconnect-backoff-max=1000 ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -304,12 +350,14 @@ expect-hashes = "/etc/canary/hashes/moving-bar.txt"
 
 [[pipeline]]
 id = "egress-faulted-srt-publish"
+group = 3
 tier = "faulted"
 launch = "videotestsrc pattern=moving-bar ! video/x-raw,format=I420,width=320,height=240,framerate=30/1 ! clocksync ! x264enc backend=software pass=quant quantizer=0 ! mpegtsmux ! srtsink host=127.0.0.1 port=19891 streamid=publish:egress-faulted-srt auto-reconnect=true"
 checked-by = "egress-faulted-srt-read"
 
 [[pipeline]]
 id = "egress-faulted-srt-read"
+group = 3
 tier = "faulted"
 launch = "rtspsrc location=rtsp://127.0.0.1:18554/egress-faulted-srt stall-timeout=5000 reconnect=120 reconnect-backoff-max=1000 ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -318,6 +366,7 @@ expect-hashes = "/etc/canary/hashes/moving-bar.txt"
 # three variants of one clip, a rate cap makes abr switch down and the clean window after it back up
 [[pipeline]]
 id = "faulted-abr-hls"
+group = 4
 tier = "faulted"
 launch = "hlssrc location=http://127.0.0.1:19890/master.m3u8 abr=true ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -327,6 +376,7 @@ expect-hashes = ["/etc/canary/hashes/abr-720.txt", "/etc/canary/hashes/abr-360.t
 
 [[pipeline]]
 id = "unified-live-hls"
+group = 1
 tier = "public"
 launch = "hlssrc location=https://demo.unified-streaming.com/k8s/live/stable/live.isml/.m3u8 ! tsdemux ! h264parse ! avdec_h264 ! checksumsink name=video"
 video-sink = "video"
@@ -334,6 +384,7 @@ video-sink = "video"
 # a public webcam in slovakia, h264 1280x720 over rtsp on port 1935
 [[pipeline]]
 id = "strba-rtsp"
+group = 2
 tier = "public"
 launch = "rtspsrc location=rtsp://stream.strba.sk:1935/strba/VYHLAD_JAZERO.stream reconnect=5 ! decodebin ! checksumsink name=video"
 video-sink = "video"
@@ -345,6 +396,7 @@ video-sink = "video"
 # ll-hls with fmp4 parts
 [[pipeline]]
 id = "mux-llhls"
+group = 3
 tier = "public"
 ends = true
 note = "Mux ends this live stream at 03:20 and 15:20 UTC and starts a new one. A run that ends on the final playlist opens no incident. When that playlist does not arrive, the stream answers 412 until the next one starts, which shows as a short down incident at one of those times."
@@ -356,6 +408,7 @@ video-sink = "video"
 # vod streams loop: clocksync paces them to real time, the lowest variant keeps bandwidth down
 [[pipeline]]
 id = "apple-vod-hls"
+group = 4
 tier = "public"
 ends = true
 launch = "hlssrc location=https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_ts/master.m3u8 max-bandwidth=1000000 ! tsdemux ! clocksync ! h264parse ! avdec_h264 ! checksumsink name=video"
@@ -364,6 +417,7 @@ video-sink = "video"
 # the same bipbop content as fmp4 segments
 [[pipeline]]
 id = "apple-fmp4-vod-hls"
+group = 4
 tier = "public"
 ends = true
 launch = "hlssrc location=https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8 max-bandwidth=1000000 ! fmp4demux ! clocksync ! h264parse ! avdec_h264 ! checksumsink name=video"
@@ -374,6 +428,7 @@ video-sink = "video"
 # builds rtspsrc ! h264parse ! avdec_h264 ! checksumsink, stops it with a state change to null after 60 s, and builds it again
 [[pipeline]]
 id = "api-rebuild"
+group = 3
 tier = "self-hosted"
 program = "/usr/local/bin/g2g-api-soak"
 launch = "rebuild"
@@ -383,6 +438,7 @@ expect-hashes = "/etc/canary/hashes/baseline.txt"
 # one graph that adds and removes a scaled tee branch, splices an identity after the decoder and sets h264parse's config-interval, every 12 s
 [[pipeline]]
 id = "api-mutate"
+group = 4
 tier = "self-hosted"
 program = "/usr/local/bin/g2g-api-soak"
 launch = "mutate"

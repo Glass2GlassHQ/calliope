@@ -528,6 +528,7 @@ mod tests {
             expect_hashes: None,
             recording_segment_secs,
             checked_by: None,
+            group: None,
         }
     }
 

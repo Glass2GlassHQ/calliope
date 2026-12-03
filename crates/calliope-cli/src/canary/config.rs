@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
+use super::record::{SECS_PER_DAY, SECS_PER_HOUR};
 use super::recording;
 
 const DEFAULT_SAMPLE_SECS: u64 = 60;
@@ -41,8 +42,38 @@ pub struct CanaryConfig {
     pub startup_grace_secs: u64,
     // relative to the working directory, a recording row writes its files under <recordings-dir>/<id>
     pub recordings_dir: Option<PathBuf>,
+    // runs one group of rows at a time, each row then names its group
+    pub rotation: Option<Rotation>,
     #[serde(rename = "pipeline")]
     pub pipelines: Vec<PipelineConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct Rotation {
+    pub days_per_group: u64,
+    pub change_hour_utc: u64,
+}
+
+impl Rotation {
+    fn slot_secs(&self) -> u64 {
+        self.days_per_group * SECS_PER_DAY
+    }
+
+    fn slot(&self, now: u64) -> u64 {
+        now.saturating_sub(self.change_hour_utc * SECS_PER_HOUR) / self.slot_secs()
+    }
+
+    fn slot_start(&self, slot: u64) -> u64 {
+        slot * self.slot_secs() + self.change_hour_utc * SECS_PER_HOUR
+    }
+}
+
+// the group running at `now` and when it stops
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActiveGroup {
+    pub group: u64,
+    pub until: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,6 +100,8 @@ pub struct PipelineConfig {
     pub recording_segment_secs: Option<u64>,
     // the faulted row that reads back what this row publishes and checks its content
     pub checked_by: Option<String>,
+    // with [rotation], the group of rows this row runs in
+    pub group: Option<u64>,
 }
 
 impl PipelineConfig {
@@ -215,6 +248,7 @@ impl CanaryConfig {
                 );
             }
         }
+        self.validate_rotation()?;
         let last_port = usize::from(self.observe_base_port) + self.pipelines.len() - 1;
         ensure!(
             last_port <= usize::from(u16::MAX),
@@ -222,6 +256,90 @@ impl CanaryConfig {
             self.pipelines.len()
         );
         Ok(())
+    }
+
+    fn validate_rotation(&self) -> Result<()> {
+        let Some(rotation) = &self.rotation else {
+            ensure!(
+                self.pipelines
+                    .iter()
+                    .all(|pipeline| pipeline.group.is_none()),
+                "group needs [rotation]"
+            );
+            return Ok(());
+        };
+        ensure!(
+            rotation.days_per_group > 0,
+            "days-per-group must be positive"
+        );
+        ensure!(
+            rotation.change_hour_utc < 24,
+            "change-hour-utc must be 0 to 23"
+        );
+        for pipeline in &self.pipelines {
+            ensure!(
+                pipeline.group.is_some(),
+                "pipeline '{}': [rotation] needs a group on every row",
+                pipeline.id
+            );
+        }
+        for group in 0..self.group_count() {
+            ensure!(
+                self.pipelines
+                    .iter()
+                    .any(|pipeline| pipeline.group == Some(group)),
+                "group {group} has no rows, groups must run from 0 without gaps"
+            );
+        }
+        for publisher in &self.pipelines {
+            let reader = self
+                .pipelines
+                .iter()
+                .find(|reader| publisher.checked_by.as_ref() == Some(&reader.id));
+            ensure!(
+                reader.is_none_or(|reader| reader.group == publisher.group),
+                "pipeline '{}': checked-by row is in another group",
+                publisher.id
+            );
+        }
+        Ok(())
+    }
+
+    fn group_count(&self) -> u64 {
+        self.pipelines
+            .iter()
+            .filter_map(|pipeline| pipeline.group)
+            .max()
+            .map_or(0, |last| last + 1)
+    }
+
+    pub fn active_group(&self, now: u64) -> Option<ActiveGroup> {
+        let rotation = self.rotation.as_ref()?;
+        let slot = rotation.slot(now);
+        Some(ActiveGroup {
+            group: slot % self.group_count(),
+            until: rotation.slot_start(slot + 1),
+        })
+    }
+
+    // the rows that run at `now`, all of them without [rotation]
+    pub fn active_at(&self, now: u64) -> CanaryConfig {
+        let active = self.active_group(now);
+        let mut config = self.clone();
+        config
+            .pipelines
+            .retain(|pipeline| active.is_none_or(|active| pipeline.group == Some(active.group)));
+        config
+    }
+
+    // when an idle row's group next starts, None for a row that is running
+    pub fn next_start(&self, pipeline: &PipelineConfig, now: u64) -> Option<u64> {
+        let rotation = self.rotation.as_ref()?;
+        let group = pipeline.group?;
+        let slot = rotation.slot(now);
+        let slots_until =
+            (group + self.group_count() - slot % self.group_count()) % self.group_count();
+        (slots_until > 0).then(|| rotation.slot_start(slot + slots_until))
     }
 
     fn validate_checked_by(&self, publisher: &PipelineConfig, reader: &str) -> Result<()> {
@@ -421,6 +539,101 @@ mod tests {
         assert!(config.pipelines[1].program.is_none());
         let missing = program.with_file_name("no-such-program");
         assert!(parse(&with_program.replace("PROGRAM", &missing.to_string_lossy())).is_err());
+    }
+
+    const ROTATED: &str = r#"
+        log-dir = "log"
+        status-dir = "status"
+        [rotation]
+        days-per-group = 2
+        change-hour-utc = 12
+        [[pipeline]]
+        id = "baseline-rtsp"
+        tier = "self-hosted"
+        launch = "rtspsrc location=rtsp://127.0.0.1:8554/baseline ! decodebin ! fakesink"
+        group = 0
+        [[pipeline]]
+        id = "mux-vod"
+        tier = "public"
+        launch = "hlssrc location=https://example.invalid/x.m3u8 ! decodebin ! fakesink"
+        group = 1
+    "#;
+
+    #[test]
+    fn rotation_runs_each_group_for_its_days_and_changes_at_the_hour() {
+        let config = parse(ROTATED).unwrap();
+        // 2024-01-02 12:00 UTC, a slot start
+        let change = 1_704_196_800;
+        let slot_secs = 2 * SECS_PER_DAY;
+        assert_eq!((change - 12 * 3_600) % slot_secs, 0);
+        let group_at = |now: u64| config.active_group(now).unwrap();
+        let first = group_at(change);
+        assert_eq!(first.until, change + slot_secs);
+        // midnight falls inside the slot, it is not a change
+        assert_eq!(group_at(change + 12 * 3_600), first);
+        assert_eq!(group_at(change + slot_secs - 1), first);
+        let second = group_at(change + slot_secs);
+        assert_ne!(second.group, first.group);
+        assert_eq!(group_at(change + 2 * slot_secs).group, first.group);
+
+        let running = config.active_at(change);
+        assert_eq!(running.pipelines.len(), 1);
+        let idle = config
+            .pipelines
+            .iter()
+            .find(|pipeline| pipeline.group != Some(first.group))
+            .unwrap();
+        assert_eq!(config.next_start(idle, change), Some(change + slot_secs));
+        assert_eq!(config.next_start(&running.pipelines[0], change), None);
+    }
+
+    #[test]
+    fn deployed_config_runs_seven_groups_of_seven_with_pairs_together() {
+        let config: CanaryConfig =
+            toml::from_str(include_str!("../../../../deploy/canary/canary.toml")).unwrap();
+        config.validate_rotation().unwrap();
+        assert_eq!(config.group_count(), 7);
+        for group in 0..7 {
+            let rows = config
+                .pipelines
+                .iter()
+                .filter(|pipeline| pipeline.group == Some(group))
+                .count();
+            assert_eq!(rows, 7, "group {group}");
+        }
+    }
+
+    #[test]
+    fn rotation_needs_a_group_on_every_row_and_no_gaps() {
+        assert!(parse(&ROTATED.replacen("group = 1", "", 1)).is_err());
+        assert!(parse(&ROTATED.replacen("group = 1", "group = 2", 1)).is_err());
+        let group_without_rotation = TWO_PIPELINES.replacen(
+            "tier = \"self-hosted\"",
+            "tier = \"self-hosted\"\ngroup = 0",
+            1,
+        );
+        assert!(parse(&group_without_rotation).is_err());
+        assert!(parse(&ROTATED.replace("change-hour-utc = 12", "change-hour-utc = 24")).is_err());
+        let split_pair = FAULTED_PUBLISHER.replace(
+            "status-dir = \"status\"",
+            "status-dir = \"status\"\n[rotation]\ndays-per-group = 2\nchange-hour-utc = 12",
+        );
+        let grouped = split_pair
+            .replacen(
+                "checked-by = \"egress-faulted-srt-read\"",
+                "checked-by = \"egress-faulted-srt-read\"\ngroup = 0",
+                1,
+            )
+            .replacen(
+                "video-sink = \"video\"",
+                "video-sink = \"video\"\ngroup = 0",
+                1,
+            );
+        assert!(parse(&grouped).is_ok());
+        assert!(
+            parse(&grouped.replacen("group = 0", "group = 1", 1)).is_err(),
+            "a publisher in a group without its reader"
+        );
     }
 
     #[test]

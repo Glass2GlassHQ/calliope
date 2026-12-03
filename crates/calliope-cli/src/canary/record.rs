@@ -238,6 +238,9 @@ pub struct Incident {
     pub last_error: Option<String>,
     // stderr tail, relative to the log dir
     pub stderr: Option<String>,
+    // closed because the row stopped running, its group rotated out or it left the config
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 // every open incident, rewritten on each change so an incident spans a canary restart
@@ -266,21 +269,17 @@ impl OpenIncidents {
     }
 
     // a pipeline dropped from the config leaves nothing that could close its incidents
-    pub fn close_unconfigured(&mut self, pipelines: &[PipelineConfig], now: u64) -> Result<()> {
-        let unconfigured: Vec<(String, IncidentKind)> = self
-            .open
-            .iter()
-            .filter(|open| {
-                !pipelines
-                    .iter()
-                    .any(|pipeline| pipeline.id == open.pipeline)
-            })
-            .map(|open| (open.pipeline.clone(), open.cause.kind()))
-            .collect();
-        for (pipeline, kind) in unconfigured {
-            self.close(&pipeline, kind, now)?;
+    pub fn close_stopped(&mut self, running: &[PipelineConfig], now: u64) -> Result<()> {
+        let (stopped, still_open): (Vec<Incident>, Vec<Incident>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|open| !running.iter().any(|pipeline| pipeline.id == open.pipeline));
+        self.open = still_open;
+        for mut incident in stopped {
+            incident.end = Some(now);
+            incident.stopped = true;
+            append(&self.log_dir, INCIDENTS_PREFIX, now, &incident)?;
         }
-        Ok(())
+        self.save()
     }
 
     pub fn all(&self) -> &[Incident] {
@@ -349,6 +348,7 @@ impl OpenIncidents {
                 restarts: 0,
                 last_error: None,
                 stderr: None,
+                stopped: false,
             },
         };
         self.put(incident)
@@ -563,6 +563,7 @@ mod tests {
             expect_hashes: None,
             recording_segment_secs: None,
             checked_by: None,
+            group: None,
         }
     }
 
@@ -621,13 +622,17 @@ mod tests {
                 start + 240,
             )
             .unwrap();
-        let mut removed_from_config = OpenIncidents::load(&dir).unwrap();
-        removed_from_config
-            .close_unconfigured(&[], start + 300)
-            .unwrap();
+        let mut rotated_out = OpenIncidents::load(&dir).unwrap();
+        rotated_out.close_stopped(&[], start + 300).unwrap();
         assert!(OpenIncidents::load(&dir).unwrap().all().is_empty());
         let closed: Vec<Incident> = read_days(&dir, INCIDENTS_PREFIX, start, start + 300).unwrap();
-        assert_eq!(closed.last().unwrap().end, Some(start + 300));
+        let last = closed.last().unwrap();
+        assert_eq!(last.end, Some(start + 300));
+        assert!(
+            last.stopped,
+            "closed because the row stopped, not because it recovered"
+        );
+        assert!(!closed[0].stopped);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

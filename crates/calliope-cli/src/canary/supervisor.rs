@@ -299,6 +299,7 @@ impl Supervisor {
             restarts: 1,
             last_error: state.last_error.clone(),
             stderr: Some(stderr),
+            stopped: false,
         })
     }
 
@@ -671,6 +672,7 @@ mod tests {
             restarts: 1,
             last_error: None,
             stderr: None,
+            stopped: false,
         }
     }
 

@@ -61,6 +61,8 @@ pub struct PipelineStatus {
     pub program: Option<PathBuf>,
     pub note: Option<String>,
     pub up_now: Option<bool>,
+    // with rotation, when an idle row's group runs next
+    pub next_start: Option<u64>,
     pub uptime_24h: Option<f64>,
     pub uptime_7d: Option<f64>,
     pub uptime_30d: Option<f64>,
@@ -181,6 +183,7 @@ pub fn summarize(
                 .filter(|sample| sample.ts <= now)
                 .max_by_key(|sample| sample.ts);
             let since = |days: u64| now.saturating_sub(days * SECS_PER_DAY);
+            let next_start = config.next_start(pipeline, now);
             let recovery = if pipeline.judges_recovery() {
                 schedule
                     .faults()
@@ -229,7 +232,8 @@ pub fn summarize(
                 launch: pipeline.launch.clone(),
                 program: pipeline.program.clone(),
                 note: pipeline.note.clone(),
-                up_now: last_sample.map(Sample::up),
+                up_now: last_sample.filter(|_| next_start.is_none()).map(Sample::up),
+                next_start,
                 uptime_24h: uptime_percent(own(), since(1), window_end),
                 uptime_7d: uptime_percent(own(), since(WEEK_DAYS), window_end),
                 uptime_30d: uptime_percent(own(), since(HISTORY_DAYS), window_end),
@@ -478,10 +482,11 @@ fn alarm(text: String, bad: bool) -> String {
 }
 
 fn pipeline_row(pipeline: &PipelineStatus) -> String {
-    let state = match pipeline.up_now {
-        Some(true) => r#"<span class="up">up</span>"#,
-        Some(false) => r#"<span class="down">down</span>"#,
-        None => "n/a",
+    let state = match (pipeline.up_now, pipeline.next_start) {
+        (_, Some(start)) => format!("idle until {}", utc_datetime(start)),
+        (Some(true), None) => r#"<span class="up">up</span>"#.to_string(),
+        (Some(false), None) => r#"<span class="down">down</span>"#.to_string(),
+        (None, None) => "n/a".to_string(),
     };
     let last = pipeline.last_sample.as_ref();
     let fps = or_na(last.map(|sample| format!("{:.1}", sample.fps)));
@@ -734,6 +739,7 @@ mod tests {
             healthy_run_secs: 1,
             startup_grace_secs: 0,
             recordings_dir: None,
+            rotation: None,
             pipelines,
         }
     }
@@ -751,6 +757,7 @@ mod tests {
             expect_hashes: None,
             recording_segment_secs: None,
             checked_by: None,
+            group: None,
         }
     }
 
@@ -795,6 +802,7 @@ mod tests {
             restarts: 1,
             last_error: Some("<rtsp> connection refused".into()),
             stderr: None,
+            stopped: false,
         }
     }
 
@@ -833,6 +841,35 @@ mod tests {
         let silent = &status.pipelines[1];
         assert_eq!(silent.uptime_24h, None);
         assert_eq!(silent.up_now, None);
+    }
+
+    #[test]
+    fn idle_rows_show_when_their_group_runs_next_instead_of_a_stale_state() {
+        use crate::canary::config::Rotation;
+        let mut config = canary(vec![pipeline("a"), pipeline("b")]);
+        config.rotation = Some(Rotation {
+            days_per_group: 2,
+            change_hour_utc: 12,
+        });
+        config.pipelines[0].group = Some(0);
+        config.pipelines[1].group = Some(1);
+        let now = TODAY + SECS_PER_DAY - 1;
+        let running = config.active_group(now).unwrap();
+        let mut samples = day_of_samples("a", TODAY, 0);
+        samples.extend(day_of_samples("b", TODAY, 0));
+        let status = summarize(&config, &samples, &[], &[], G2G_COMMIT, now);
+        let (active, idle) = if running.group == 0 {
+            (&status.pipelines[0], &status.pipelines[1])
+        } else {
+            (&status.pipelines[1], &status.pipelines[0])
+        };
+        assert_eq!(active.up_now, Some(true));
+        assert_eq!(active.next_start, None);
+        assert_eq!(idle.up_now, None);
+        assert_eq!(idle.next_start, Some(running.until));
+        assert!(
+            render_html(&status).contains(&format!("idle until {}", utc_datetime(running.until)))
+        );
     }
 
     #[test]

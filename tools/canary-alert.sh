@@ -24,6 +24,9 @@ publish() {
     if [ "$event" = opened ]; then
         subject=$(jq -r '"g2g canary: \(.pipeline) is down"' <<<"$incident")
         summary=$(jq -r '"\(.pipeline) (\(.tier)) went down at \(.start | todate)."' <<<"$incident")
+    elif [ "$(jq -r '.stopped // false' <<<"$incident")" = true ]; then
+        subject=$(jq -r '"g2g canary: \(.pipeline) stopped running while down"' <<<"$incident")
+        summary=$(jq -r '"\(.pipeline) (\(.tier)) was down from \(.start | todate) until its group rotated out at \(.end | todate)."' <<<"$incident")
     else
         subject=$(jq -r '"g2g canary: \(.pipeline) is up again"' <<<"$incident")
         summary=$(jq -r '"\(.pipeline) (\(.tier)) was down from \(.start | todate) to \(.end | todate), \(.end - .start) s."' <<<"$incident")
