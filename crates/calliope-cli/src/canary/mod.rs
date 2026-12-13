@@ -6,6 +6,7 @@ mod schedule;
 mod status;
 mod supervisor;
 
+use std::collections::{BTreeMap, btree_map};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -25,6 +26,7 @@ use record::{
 };
 use recording::{RecordingCounts, RecordingRow};
 use schedule::RecoveryWindow;
+use status::SampleHistory;
 use supervisor::{PipelineState, SharedState, Supervisor, UnrecoveredRun};
 
 const NANOS_PER_MILLI: f64 = 1_000_000.0;
@@ -151,6 +153,7 @@ async fn write_status_on_request(
     requests: Arc<Notify>,
 ) -> Result<()> {
     let g2g_commit = Arc::new(g2g_commit);
+    let mut closed_days = BTreeMap::new();
     loop {
         requests.notified().await;
         let (config, open_incidents, g2g_commit) = (
@@ -158,27 +161,52 @@ async fn write_status_on_request(
             Arc::clone(&open_incidents),
             Arc::clone(&g2g_commit),
         );
-        tokio::task::spawn_blocking(move || write_status(&config, &open_incidents, &g2g_commit))
-            .await
-            .context("status writer panicked")??;
+        let written;
+        (written, closed_days) = tokio::task::spawn_blocking(move || {
+            let written = write_status(&config, &mut closed_days, &open_incidents, &g2g_commit);
+            (written, closed_days)
+        })
+        .await
+        .context("status writer panicked")?;
+        written?;
     }
 }
 
 fn write_status(
     config: &CanaryConfig,
+    closed_days: &mut BTreeMap<u64, SampleHistory>,
     open_incidents: &SharedOpenIncidents,
     g2g_commit: &str,
 ) -> Result<()> {
     let now = unix_now();
     let since = now.saturating_sub(status::HISTORY_DAYS * SECS_PER_DAY);
-    let samples: Vec<Sample> = record::read_days(&config.log_dir, SAMPLES_PREFIX, since, now)?;
+    let first_day = since / SECS_PER_DAY;
+    // samples stamped just before midnight can reach yesterday's file after it
+    let yesterday = now / SECS_PER_DAY - 1;
+    closed_days.retain(|&day, _| day >= first_day);
+    for day in first_day..yesterday {
+        if let btree_map::Entry::Vacant(slot) = closed_days.entry(day) {
+            let start = day * SECS_PER_DAY;
+            let samples: Vec<Sample> =
+                record::read_days(&config.log_dir, SAMPLES_PREFIX, start, start)?;
+            slot.insert(samples.into_iter().collect());
+        }
+    }
+    let recent_samples: Vec<Sample> = record::read_days(
+        &config.log_dir,
+        SAMPLES_PREFIX,
+        yesterday * SECS_PER_DAY,
+        now,
+    )?;
+    let recent: SampleHistory = recent_samples.into_iter().collect();
+    let histories: Vec<&SampleHistory> = closed_days.values().chain([&recent]).collect();
     let mut incidents: Vec<record::Incident> =
         record::read_days(&config.log_dir, INCIDENTS_PREFIX, since, now)?;
     incidents.extend_from_slice(open_incidents.lock().expect("open incidents lock").all());
     let week_ago = now.saturating_sub(status::WEEK_DAYS * SECS_PER_DAY);
     let recoveries: Vec<Recovery> =
         record::read_days(&config.log_dir, RECOVERIES_PREFIX, week_ago, now)?;
-    let summary = status::summarize(config, &samples, &incidents, &recoveries, g2g_commit, now);
+    let summary = status::summarize(config, &histories, &incidents, &recoveries, g2g_commit, now);
     status::write_status(&config.status_dir, &summary)
 }
 

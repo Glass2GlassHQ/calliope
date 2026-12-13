@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -129,16 +130,59 @@ pub struct DailyUptime {
     pub uptime: Option<f64>,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct UptimeSample {
+    ts: u64,
+    up: bool,
+    recording: Option<RecordingCounts>,
+}
+
+#[derive(Debug, Default)]
+pub struct SampleHistory {
+    // a month of whole samples takes hundreds of MB
+    uptime: HashMap<String, Vec<UptimeSample>>,
+    newest: HashMap<String, Sample>,
+}
+
+impl FromIterator<Sample> for SampleHistory {
+    fn from_iter<I: IntoIterator<Item = Sample>>(samples: I) -> Self {
+        let mut history = SampleHistory::default();
+        for sample in samples {
+            let uptime = UptimeSample {
+                ts: sample.ts,
+                up: sample.up(),
+                recording: sample.recording,
+            };
+            match history.uptime.get_mut(&sample.pipeline) {
+                Some(row) => row.push(uptime),
+                None => {
+                    history.uptime.insert(sample.pipeline.clone(), vec![uptime]);
+                }
+            }
+            match history.newest.entry(sample.pipeline.clone()) {
+                Entry::Occupied(mut newest) if newest.get().ts < sample.ts => {
+                    newest.insert(sample);
+                }
+                Entry::Occupied(_) => {}
+                Entry::Vacant(newest) => {
+                    newest.insert(sample);
+                }
+            }
+        }
+        history
+    }
+}
+
 // percent of the sample intervals in from..to that decoded a frame
 fn uptime_percent<'a>(
-    samples: impl Iterator<Item = &'a Sample>,
+    samples: impl Iterator<Item = &'a UptimeSample>,
     from: u64,
     to: u64,
 ) -> Option<f64> {
     let (total, up) = samples
         .filter(|sample| sample.ts >= from && sample.ts < to)
         .fold((0u64, 0u64), |(total, up), sample| {
-            (total + 1, up + u64::from(sample.up()))
+            (total + 1, up + u64::from(sample.up))
         });
     (total > 0).then(|| up as f64 * PERCENT / total as f64)
 }
@@ -149,7 +193,7 @@ fn overlaps(incident: &Incident, from: u64) -> bool {
 
 pub fn summarize(
     config: &CanaryConfig,
-    samples: &[Sample],
+    histories: &[&SampleHistory],
     incidents: &[Incident],
     recoveries: &[Recovery],
     g2g_commit: &str,
@@ -160,26 +204,20 @@ pub fn summarize(
     let day_ago = now.saturating_sub(SECS_PER_DAY);
     let first_day = (now / SECS_PER_DAY + 1).saturating_sub(HISTORY_DAYS);
     let history_start = first_day * SECS_PER_DAY;
-    let mut samples_by_pipeline: HashMap<&str, Vec<&Sample>> = HashMap::new();
-    for sample in samples {
-        samples_by_pipeline
-            .entry(sample.pipeline.as_str())
-            .or_default()
-            .push(sample);
-    }
     let pipeline_statuses = config
         .pipelines
         .iter()
         .map(|pipeline| {
             // a row that has not run yet has no samples
             let own = || {
-                samples_by_pipeline
-                    .get(pipeline.id.as_str())
-                    .into_iter()
+                histories
+                    .iter()
+                    .filter_map(|history| history.uptime.get(&pipeline.id))
                     .flatten()
-                    .copied()
             };
-            let last_sample = own()
+            let last_sample = histories
+                .iter()
+                .filter_map(|history| history.newest.get(&pipeline.id))
                 .filter(|sample| sample.ts <= now)
                 .max_by_key(|sample| sample.ts);
             let since = |days: u64| now.saturating_sub(days * SECS_PER_DAY);
@@ -816,7 +854,7 @@ mod tests {
         let now = TODAY + SECS_PER_DAY - 1;
         let status = summarize(
             &canary(vec![pipeline("a"), pipeline("silent")]),
-            &samples,
+            &[&SampleHistory::from_iter(samples)],
             &[],
             &[],
             G2G_COMMIT,
@@ -848,8 +886,8 @@ mod tests {
         use crate::canary::config::Rotation;
         let mut config = canary(vec![pipeline("a"), pipeline("b")]);
         config.rotation = Some(Rotation {
-            days_per_group: 2,
-            change_hour_utc: 12,
+            hours_per_group: 12,
+            change_hour_utc: 6,
         });
         config.pipelines[0].group = Some(0);
         config.pipelines[1].group = Some(1);
@@ -857,7 +895,14 @@ mod tests {
         let running = config.active_group(now).unwrap();
         let mut samples = day_of_samples("a", TODAY, 0);
         samples.extend(day_of_samples("b", TODAY, 0));
-        let status = summarize(&config, &samples, &[], &[], G2G_COMMIT, now);
+        let status = summarize(
+            &config,
+            &[&SampleHistory::from_iter(samples)],
+            &[],
+            &[],
+            G2G_COMMIT,
+            now,
+        );
         let (active, idle) = if running.group == 0 {
             (&status.pipelines[0], &status.pipelines[1])
         } else {
@@ -903,7 +948,7 @@ mod tests {
         let samples = day_of_samples("a", TODAY, 0);
         let status = summarize(
             &canary(vec![pipeline("a")]),
-            &samples,
+            &[&SampleHistory::from_iter(samples)],
             &[incident("a", TODAY + 60, None)],
             &[],
             G2G_COMMIT,
@@ -1045,7 +1090,7 @@ mod tests {
         ];
         let status = summarize(
             &canary(vec![pipeline("a"), recording]),
-            &samples,
+            &[&SampleHistory::from_iter(samples)],
             &[],
             &[],
             G2G_COMMIT,
@@ -1107,7 +1152,10 @@ mod tests {
         };
         let status = summarize(
             &canary(vec![pipeline("a"), faulted]),
-            &[sample("a", TODAY, 1800), checked],
+            &[&SampleHistory::from_iter([
+                sample("a", TODAY, 1800),
+                checked,
+            ])],
             &[memory],
             &[],
             G2G_COMMIT,
