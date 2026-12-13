@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 
-use super::record::{SECS_PER_DAY, SECS_PER_HOUR};
+use super::record::SECS_PER_HOUR;
 use super::recording;
 
 const DEFAULT_SAMPLE_SECS: u64 = 60;
@@ -51,13 +51,13 @@ pub struct CanaryConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Rotation {
-    pub days_per_group: u64,
+    pub hours_per_group: u64,
     pub change_hour_utc: u64,
 }
 
 impl Rotation {
     fn slot_secs(&self) -> u64 {
-        self.days_per_group * SECS_PER_DAY
+        self.hours_per_group * SECS_PER_HOUR
     }
 
     fn slot(&self, now: u64) -> u64 {
@@ -269,8 +269,8 @@ impl CanaryConfig {
             return Ok(());
         };
         ensure!(
-            rotation.days_per_group > 0,
-            "days-per-group must be positive"
+            rotation.hours_per_group > 0,
+            "hours-per-group must be positive"
         );
         ensure!(
             rotation.change_hour_utc < 24,
@@ -545,8 +545,8 @@ mod tests {
         log-dir = "log"
         status-dir = "status"
         [rotation]
-        days-per-group = 2
-        change-hour-utc = 12
+        hours-per-group = 12
+        change-hour-utc = 6
         [[pipeline]]
         id = "baseline-rtsp"
         tier = "self-hosted"
@@ -560,17 +560,17 @@ mod tests {
     "#;
 
     #[test]
-    fn rotation_runs_each_group_for_its_days_and_changes_at_the_hour() {
+    fn rotation_runs_each_group_for_its_hours_and_changes_at_the_hour() {
         let config = parse(ROTATED).unwrap();
-        // 2024-01-02 12:00 UTC, a slot start
-        let change = 1_704_196_800;
-        let slot_secs = 2 * SECS_PER_DAY;
-        assert_eq!((change - 12 * 3_600) % slot_secs, 0);
+        // 2024-01-02 18:00 UTC, a slot start
+        let change = 1_704_218_400;
+        let slot_secs = 12 * SECS_PER_HOUR;
+        assert_eq!((change - 6 * SECS_PER_HOUR) % slot_secs, 0);
         let group_at = |now: u64| config.active_group(now).unwrap();
         let first = group_at(change);
         assert_eq!(first.until, change + slot_secs);
         // midnight falls inside the slot, it is not a change
-        assert_eq!(group_at(change + 12 * 3_600), first);
+        assert_eq!(group_at(change + 6 * SECS_PER_HOUR), first);
         assert_eq!(group_at(change + slot_secs - 1), first);
         let second = group_at(change + slot_secs);
         assert_ne!(second.group, first.group);
@@ -588,35 +588,35 @@ mod tests {
     }
 
     #[test]
-    fn deployed_config_runs_seven_groups_of_seven_with_pairs_together() {
+    fn deployed_config_runs_two_groups_with_pairs_together() {
         let config: CanaryConfig =
             toml::from_str(include_str!("../../../../deploy/canary/canary.toml")).unwrap();
         config.validate_rotation().unwrap();
-        assert_eq!(config.group_count(), 7);
-        for group in 0..7 {
-            let rows = config
+        assert_eq!(config.group_count(), 2);
+        let rows_in = |group: u64| {
+            config
                 .pipelines
                 .iter()
                 .filter(|pipeline| pipeline.group == Some(group))
-                .count();
-            assert_eq!(rows, 7, "group {group}");
-        }
+                .count()
+        };
+        assert_eq!([rows_in(0), rows_in(1)], [25, 24]);
     }
 
     #[test]
     fn rotation_needs_a_group_on_every_row_and_no_gaps() {
-        assert!(parse(&ROTATED.replacen("group = 1", "", 1)).is_err());
-        assert!(parse(&ROTATED.replacen("group = 1", "group = 2", 1)).is_err());
+        assert!(parse(&ROTATED.replacen("group = 1\n", "", 1)).is_err());
+        assert!(parse(&ROTATED.replacen("group = 1\n", "group = 2\n", 1)).is_err());
         let group_without_rotation = TWO_PIPELINES.replacen(
             "tier = \"self-hosted\"",
             "tier = \"self-hosted\"\ngroup = 0",
             1,
         );
         assert!(parse(&group_without_rotation).is_err());
-        assert!(parse(&ROTATED.replace("change-hour-utc = 12", "change-hour-utc = 24")).is_err());
+        assert!(parse(&ROTATED.replace("change-hour-utc = 6", "change-hour-utc = 24")).is_err());
         let split_pair = FAULTED_PUBLISHER.replace(
             "status-dir = \"status\"",
-            "status-dir = \"status\"\n[rotation]\ndays-per-group = 2\nchange-hour-utc = 12",
+            "status-dir = \"status\"\n[rotation]\nhours-per-group = 12\nchange-hour-utc = 6",
         );
         let grouped = split_pair
             .replacen(

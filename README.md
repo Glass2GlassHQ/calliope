@@ -403,15 +403,16 @@ faults. The status page shows each tier as its own table, so faulted uptime neve
 counts toward the self-hosted numbers.
 
 With a `[rotation]` section, every row names a `group` and only the current
-group runs. A group runs for `days-per-group` days, then the next one, changing
+group runs. A group runs for `hours-per-group` hours, then the next one, changing
 at `change-hour-utc`. At the change the canary exits and systemd restarts it with
 the next group. An incident still open on a row that stopped running closes with
 `"stopped": true`, and its alert reads "stopped running while down", not "up
 again". An idle row has `up_now` null and `next_start` set to the time its group
 runs next, and the page shows "idle until" that time. A row that reads back what
-another row publishes must share that row's group. The deployed config runs seven
-groups of seven rows for two days each, changing at 12:00 UTC so that each run
-spans two midnights.
+another row publishes must share that row's group. The deployed config runs two
+groups for twelve hours each, changing at 06:00 and 18:00 UTC. Group 1 holds the
+public rows and spans midnight, when public streams reset and a new canary image
+installs. The 06:00 to 18:00 group runs without that restart.
 
 The canary refuses to start unless `G2G_COMMIT` names the g2g commit its
 `g2g-launch` was built from. The commit is `g2g_commit` in `status.json` and is
@@ -453,8 +454,8 @@ included. The exception is `opus-webrtc`, which decodes only audio and keeps
 - `av_drift_ms`, with `audio-sink`: the mean of arrival time minus pts for the
   audio sink minus the same mean for the video sink, over the sample. Positive
   means audio arrives later.
-- `rss_growth_kib_per_hour`: the least squares slope of RSS over the last 24 h
-  of one `g2g-launch` run, empty until a run has lasted 24 h.
+- `rss_growth_kib_per_hour`: the least squares slope of RSS over the last 6 h
+  of one `g2g-launch` run, empty until a run has lasted 6 h.
 
 Besides the `down` incidents for exits, signals, stalls and spawn failures,
 three kinds open from the samples. `content` opens on a sample with mismatched

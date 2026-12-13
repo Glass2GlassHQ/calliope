@@ -10,8 +10,9 @@ use super::config::{PipelineConfig, Tier};
 
 // a pts step this much longer than the wall clock step between two frames is a forward jump
 pub const PTS_FORWARD_JUMP_NS: i128 = 1_000_000_000;
-// a leak shows over a day of one run, a startup ramp or a burst of buffering does not
-pub const MEMORY_WINDOW_SECS: u64 = 24 * 3_600;
+// a leak shows over six hours of one run, a startup ramp or a burst of buffering does not.
+// a group runs for twelve hours, a longer window never fills
+pub const MEMORY_WINDOW_SECS: u64 = 6 * 3_600;
 // 12 MiB a day, about 2 GiB over six months, the whole memory of the canary host
 pub const MEMORY_GROWTH_LIMIT_KIB_PER_HOUR: f64 = 512.0;
 const SECS_PER_HOUR: f64 = 3_600.0;
