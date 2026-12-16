@@ -304,7 +304,8 @@ pub async fn file_failure(path: &Path, limits: FileLimits) -> Result<Option<Stri
     let decoded = Command::new(&ffmpeg)
         .args(["-nostdin", "-v", "error", "-i"])
         .arg(path)
-        .args(["-f", "null", "-"])
+        // ffmpeg rounds timestamps to the frame rate by default, and two evenly spaced frames can round to one value
+        .args(["-enc_time_base", "demux", "-f", "null", "-"])
         .output()
         .await
         .with_context(|| format!("run {ffmpeg}"))?;
@@ -764,6 +765,19 @@ mod tests {
                 .is_some_and(|f| f.contains("gap between frames")),
             "{gapped:?}"
         );
+
+        // after the gap the frames sit half a frame off the 30 fps grid, 33, 33 and 34 ms apart as rtmp sends them
+        let off_grid = dir.join("off-grid.mp4");
+        ffmpeg(&[
+            "-i",
+            good_path,
+            "-c",
+            "copy",
+            "-bsf:v",
+            "setts=ts='(floor(N*100/3)+gte(N,30)*317)/1000/TB'",
+            off_grid.to_str().unwrap(),
+        ]);
+        assert_eq!(failure(&off_grid, LIMITS).await, None);
 
         let corrupt = dir.join("corrupt.mp4");
         let mut bytes = bytes.clone();
