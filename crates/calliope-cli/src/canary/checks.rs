@@ -10,9 +10,8 @@ use super::config::{PipelineConfig, Tier};
 
 // a pts step this much longer than the wall clock step between two frames is a forward jump
 pub const PTS_FORWARD_JUMP_NS: i128 = 1_000_000_000;
-// a leak shows over six hours of one run, a startup ramp or a burst of buffering does not.
-// a group runs for twelve hours, a longer window never fills
-pub const MEMORY_WINDOW_SECS: u64 = 6 * 3_600;
+// a startup ramp dominates the slope of a shorter run
+pub const MEMORY_MIN_RUN_SECS: u64 = 6 * 3_600;
 // 12 MiB a day, about 2 GiB over six months, the whole memory of the canary host
 pub const MEMORY_GROWTH_LIMIT_KIB_PER_HOUR: f64 = 512.0;
 const SECS_PER_HOUR: f64 = 3_600.0;
@@ -465,40 +464,30 @@ impl FrameChecks {
     }
 }
 
-// one run's rss samples over the last MEMORY_WINDOW_SECS
 #[derive(Debug, Default)]
-pub struct RssWindow {
+pub struct RunMemory {
     pid: Option<u32>,
-    run_first_ts: u64,
-    points: VecDeque<(u64, u64)>,
+    points: Vec<(u64, u64)>,
 }
 
-impl RssWindow {
-    // the run's rss growth once it has run for a whole window
+impl RunMemory {
     pub fn push(&mut self, pid: u32, ts: u64, rss_kb: u64) -> Option<f64> {
         if self.pid != Some(pid) {
             self.pid = Some(pid);
-            self.run_first_ts = ts;
             self.points.clear();
         }
-        self.points.push_back((ts, rss_kb));
-        let window_start = ts.saturating_sub(MEMORY_WINDOW_SECS);
-        while self
-            .points
-            .front()
-            .is_some_and(|&(first, _)| first < window_start)
-        {
-            self.points.pop_front();
-        }
-        let whole_window = ts.saturating_sub(self.run_first_ts) >= MEMORY_WINDOW_SECS;
-        whole_window.then(|| kib_per_hour(&self.points)).flatten()
+        // hls buffers move rss between 55 and 60 MB for hours, and the last six hours alone slope up to 586 KiB/h from it
+        self.points.push((ts, rss_kb));
+        let (run_first_ts, _) = self.points[0];
+        let long_enough = ts.saturating_sub(run_first_ts) >= MEMORY_MIN_RUN_SECS;
+        long_enough.then(|| kib_per_hour(&self.points)).flatten()
     }
 }
 
 // least squares slope of rss over time
-fn kib_per_hour(points: &VecDeque<(u64, u64)>) -> Option<f64> {
+fn kib_per_hour(points: &[(u64, u64)]) -> Option<f64> {
     let count = points.len() as f64;
-    let (first_ts, _) = *points.front()?;
+    let (first_ts, _) = *points.first()?;
     let hours = |ts: u64| (ts - first_ts) as f64 / SECS_PER_HOUR;
     let mean_hours = points.iter().map(|&(ts, _)| hours(ts)).sum::<f64>() / count;
     let mean_kb = points.iter().map(|&(_, kb)| kb as f64).sum::<f64>() / count;
@@ -1024,25 +1013,25 @@ mod tests {
     }
 
     #[test]
-    fn rss_growth_needs_a_whole_window_of_one_run() {
+    fn rss_growth_needs_six_hours_of_one_run() {
         let sample_secs = 60;
-        let samples_per_window = MEMORY_WINDOW_SECS / sample_secs;
+        let samples_needed = MEMORY_MIN_RUN_SECS / sample_secs;
         let leak_kib_per_hour = 1_024;
         let rss_at = |ts: u64| 40_000 + ts * leak_kib_per_hour / 3_600;
-        let mut window = RssWindow::default();
-        for step in 0..samples_per_window {
+        let mut memory = RunMemory::default();
+        for step in 0..samples_needed {
             let ts = step * sample_secs;
-            assert_eq!(window.push(7, ts, rss_at(ts)), None, "window still filling");
+            assert_eq!(memory.push(7, ts, rss_at(ts)), None, "the run is too short");
         }
-        let full = samples_per_window * sample_secs;
-        let growth = window.push(7, full, rss_at(full)).unwrap();
+        let full = samples_needed * sample_secs;
+        let growth = memory.push(7, full, rss_at(full)).unwrap();
         assert!(
             (growth - leak_kib_per_hour as f64).abs() < 1.0,
             "growth {growth}"
         );
         assert!(growth > MEMORY_GROWTH_LIMIT_KIB_PER_HOUR);
         assert_eq!(
-            window.push(8, full + sample_secs, 40_000),
+            memory.push(8, full + sample_secs, 40_000),
             None,
             "a new run starts over"
         );
@@ -1050,13 +1039,28 @@ mod tests {
 
     #[test]
     fn flat_rss_with_noise_stays_under_the_limit() {
-        let mut window = RssWindow::default();
+        let mut memory = RunMemory::default();
         let mut growth = None;
-        for step in 0..=MEMORY_WINDOW_SECS / 60 {
+        for step in 0..=MEMORY_MIN_RUN_SECS / 60 {
             // hls buffering swings rss by tens of MB every few minutes
             let swing = if step % 7 < 3 { 45_000 } else { 0 };
-            growth = window.push(7, step * 60, 70_000 + swing);
+            growth = memory.push(7, step * 60, 70_000 + swing);
         }
         assert!(growth.unwrap().abs() < MEMORY_GROWTH_LIMIT_KIB_PER_HOUR);
+    }
+
+    #[test]
+    fn a_step_to_a_higher_level_late_in_a_run_stays_under_the_limit() {
+        let step_at = 8 * 3_600;
+        let run_secs = 12 * 3_600;
+        let mut memory = RunMemory::default();
+        let highest = (0..=run_secs)
+            .step_by(60)
+            .filter_map(|ts| memory.push(7, ts, if ts < step_at { 55_000 } else { 59_000 }))
+            .fold(f64::MIN, f64::max);
+        assert!(
+            highest < MEMORY_GROWTH_LIMIT_KIB_PER_HOUR,
+            "growth {highest}"
+        );
     }
 }

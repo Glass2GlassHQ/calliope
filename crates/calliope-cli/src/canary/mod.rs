@@ -18,7 +18,7 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use calliope_core::runner::read_proc_status_kb;
 
-use checks::{FrameChecks, MEMORY_GROWTH_LIMIT_KIB_PER_HOUR, RssWindow};
+use checks::{FrameChecks, MEMORY_GROWTH_LIMIT_KIB_PER_HOUR, RunMemory};
 use config::CanaryConfig;
 use record::{
     Cause, INCIDENTS_PREFIX, IncidentKind, OpenIncidents, RECOVERIES_PREFIX, Recovery,
@@ -233,7 +233,7 @@ struct Sampler<'a> {
     open_incidents: SharedOpenIncidents,
     // frames_total of each pipeline at the previous sample
     sampled_frames: Vec<u64>,
-    rss_windows: Vec<RssWindow>,
+    run_memory: Vec<RunMemory>,
     sampled_at: Instant,
     // to each pipeline's supervisor
     unrecovered: Vec<UnboundedSender<UnrecoveredRun>>,
@@ -252,7 +252,7 @@ impl<'a> Sampler<'a> {
         Sampler {
             config,
             sampled_frames: vec![0; states.len()],
-            rss_windows: states.iter().map(|_| RssWindow::default()).collect(),
+            run_memory: states.iter().map(|_| RunMemory::default()).collect(),
             states,
             open_incidents,
             sampled_at: Instant::now(),
@@ -308,7 +308,7 @@ impl<'a> Sampler<'a> {
                 let rss_growth_kib_per_hour = state
                     .pid
                     .zip(rss_kb)
-                    .and_then(|(pid, kb)| self.rss_windows[index].push(pid, now, kb));
+                    .and_then(|(pid, kb)| self.run_memory[index].push(pid, now, kb));
                 let frame_sample = state.checks.take_sample();
                 Sample {
                     ts: now,

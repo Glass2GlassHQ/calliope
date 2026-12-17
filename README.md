@@ -454,15 +454,15 @@ included. The exception is `opus-webrtc`, which decodes only audio and keeps
 - `av_drift_ms`, with `audio-sink`: the mean of arrival time minus pts for the
   audio sink minus the same mean for the video sink, over the sample. Positive
   means audio arrives later.
-- `rss_growth_kib_per_hour`: the least squares slope of RSS over the last 6 h
-  of one `g2g-launch` run, empty until a run has lasted 6 h.
+- `rss_growth_kib_per_hour`: the least squares slope of RSS over one whole
+  `g2g-launch` run, empty until the run has lasted 6 h.
 
 Besides the `down` incidents for exits, signals, stalls and spawn failures,
 three kinds open from the samples. `content` opens on a sample with mismatched
 or skipped frames and closes on one with matched frames and neither.
 `timestamps` opens on a backward or forward jump and closes on a sample with
 neither. `memory-growth` opens when the RSS slope exceeds 512 KiB/h, about
-2 GiB over six months, and closes when a whole day's slope is back under it.
+2 GiB over six months, and closes when the slope is back under it.
 Open incidents are kept in `log/open-incidents.json`, rewritten on every change
 and reloaded at start, so an incident spans a canary restart with the same id.
 

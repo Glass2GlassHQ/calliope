@@ -245,17 +245,17 @@ impl Supervisor {
 
     fn on_message(&self) -> impl FnMut(ObserveMessage) + Send + 'static {
         let state = Arc::clone(&self.state);
-        let mut seen_packets = 0;
+        let mut seen_frames = 0;
         let run_started = Instant::now();
         move |message| {
             let mut state = state.lock().expect("pipeline state lock");
             match message {
                 ObserveMessage::Telemetry(reading) => {
-                    let new_packets = reading.sink_packets.saturating_sub(seen_packets);
-                    seen_packets = reading.sink_packets;
+                    let new_frames = reading.sink_frames.saturating_sub(seen_frames);
+                    seen_frames = reading.sink_frames;
                     state.decode_latency_ns = reading.decoder_p50_ns;
-                    if new_packets > 0 {
-                        state.frames_total += new_packets;
+                    if new_frames > 0 {
+                        state.frames_total += new_frames;
                         state.last_frame = Some((Instant::now(), unix_now()));
                     }
                 }
@@ -382,7 +382,8 @@ mod tests {
     // long enough for a stall kill plus one restart at the minimum backoff
     const OBSERVE_FOR: Duration = Duration::from_millis(3_500);
     const TELEMETRY_INTERVAL: Duration = Duration::from_millis(100);
-    const PACKETS_PER_TICK: u64 = 3;
+    const FRAMES_PER_TICK: u64 = 3;
+    const CAPS_PACKETS: u64 = 1;
 
     fn scratch(tag: &str) -> PathBuf {
         let dir =
@@ -642,15 +643,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    async fn serve_growing_telemetry(listener: tokio::net::TcpListener) {
+    async fn serve_telemetry(listener: tokio::net::TcpListener, frames_per_tick: u64) {
         while let Ok((stream, _)) = listener.accept().await {
             tokio::spawn(async move {
                 let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
-                let mut packets = 0;
+                let mut frames = 0;
                 loop {
-                    packets += PACKETS_PER_TICK;
+                    frames += frames_per_tick;
+                    let packets = frames + CAPS_PACKETS;
                     let telemetry = format!(
-                        r#"{{"type":"telemetry","nodes":[{{"id":0,"name":"FfmpegVideoDec0","role":"transform","proc":{{"count":{packets},"p50_ns":2000000}}}},{{"id":1,"role":"sink","proc":null}}],"edges":[{{"from":0,"to":1,"packets":{packets}}}]}}"#
+                        r#"{{"type":"telemetry","nodes":[{{"id":0,"name":"FfmpegVideoDec0","role":"transform","proc":{{"count":{frames},"p50_ns":2000000}}}},{{"id":1,"role":"sink","proc":{{"count":{frames}}}}}],"edges":[{{"from":0,"to":1,"packets":{packets}}}]}}"#
                     );
                     if socket.send(Message::text(telemetry)).await.is_err() {
                         return;
@@ -686,7 +688,7 @@ mod tests {
         let dir = scratch("flow");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve_growing_telemetry(listener));
+        tokio::spawn(serve_telemetry(listener, FRAMES_PER_TICK));
         let program = fake_launch(&dir, "exec sleep 60");
         let config = config(&dir, &program, port);
         leave_open(&dir, earlier_incident());
@@ -698,7 +700,7 @@ mod tests {
             state.restarts, 0,
             "a run with frames flowing must not stall"
         );
-        assert!(state.frames_total >= PACKETS_PER_TICK * 10);
+        assert!(state.frames_total >= FRAMES_PER_TICK * 10);
         assert_eq!(state.decode_latency_ns, Some(2_000_000));
         assert!(reloaded_open_incidents(&dir).is_empty());
         let closed: Vec<Incident> = read_days(&dir, INCIDENTS_PREFIX, 0, unix_now()).unwrap();
@@ -713,11 +715,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relaunches_that_get_caps_and_no_frames_stay_one_incident() {
+        let dir = scratch("caps-only");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(serve_telemetry(listener, 0));
+        let program = fake_launch(&dir, "exec sleep 60");
+        let config = config(&dir, &program, port);
+        let state = SharedState::default();
+        supervise_for(&config, &state).await;
+
+        assert_eq!(state.lock().unwrap().frames_total, 0);
+        let open = reloaded_open_incidents(&dir);
+        assert_eq!(open.len(), 1);
+        assert_eq!(open[0].cause, Cause::Stall { secs: STALL_SECS });
+        assert!(open[0].restarts >= 2, "restarts {}", open[0].restarts);
+        let written: Vec<Incident> = read_days(&dir, INCIDENTS_PREFIX, 0, unix_now()).unwrap();
+        assert!(written.iter().all(|incident| incident.end.is_none()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn failures_right_after_an_ending_stream_ends_open_no_incident() {
         let dir = scratch("ends");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        tokio::spawn(serve_growing_telemetry(listener));
+        tokio::spawn(serve_telemetry(listener, FRAMES_PER_TICK));
         let ended = dir.join("ended");
         let program = fake_launch(
             &dir,

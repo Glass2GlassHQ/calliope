@@ -195,7 +195,7 @@ impl fmt::Display for Cause {
             Cause::MemoryGrowth { kib_per_hour } => {
                 write!(
                     f,
-                    "memory growth: rss up {kib_per_hour:.0} KiB/h over a day"
+                    "memory growth: rss up {kib_per_hour:.0} KiB/h since its start"
                 )
             }
             Cause::NoRecovery { fault } => write!(f, "no recovery from {fault}"),

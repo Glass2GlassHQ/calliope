@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use super::checks::{
-    MEMORY_GROWTH_LIMIT_KIB_PER_HOUR, MEMORY_WINDOW_SECS, PTS_FORWARD_JUMP_NS, RECOVERY_TAIL_SECS,
+    MEMORY_GROWTH_LIMIT_KIB_PER_HOUR, MEMORY_MIN_RUN_SECS, PTS_FORWARD_JUMP_NS, RECOVERY_TAIL_SECS,
 };
 use super::config::{CanaryConfig, Tier};
 use super::record::{
@@ -626,9 +626,9 @@ pub fn render_html(status: &Status) -> String {
          <dt>decode p50</dt><dd>The median time the decoder took per frame in the last sample, \
          the slowest decoder on a row with several. Rows that only send show n/a.</dd>\n\
          <dt>rss</dt><dd>The memory the g2g process uses.</dd>\n\
-         <dt>rss growth</dt><dd>How fast that memory grew over the last {memory_hours} hours of \
-         one uninterrupted run, shown red above {memory_limit} KiB per hour, which suggests a \
-         leak. It shows n/a until a run has lasted that long.</dd>\n\
+         <dt>rss growth</dt><dd>How fast that memory grew since the process started, shown \
+         red above {memory_limit} KiB per hour, which suggests a leak. It shows n/a for the first \
+         {memory_hours} hours of a run.</dd>\n\
          <dt>content</dt><dd>Whether the decoded video is the right picture. Each frame's \
          digest is looked up in a table of the looped clip's frames: ok frames are in it, \
          wrong frames are not, and skipped frames are missing between two ok ones. Rows whose \
@@ -643,7 +643,7 @@ pub fn render_html(status: &Status) -> String {
          <span style=\"color:{DEGRADED_COLOUR}\">amber</span> at {DEGRADED_PERCENT}% or more, \
          <span style=\"color:{FAILING_COLOUR}\">red</span> below that and \
          <span style=\"color:{NO_DATA_COLOUR}\">grey</span> with no samples.</dd>\n</dl>",
-        memory_hours = MEMORY_WINDOW_SECS / SECS_PER_HOUR,
+        memory_hours = MEMORY_MIN_RUN_SECS / SECS_PER_HOUR,
         memory_limit = MEMORY_GROWTH_LIMIT_KIB_PER_HOUR,
         jump_secs = PTS_FORWARD_JUMP_NS / NANOS_PER_SEC,
     );
@@ -1181,6 +1181,6 @@ mod tests {
         assert!(html.contains("-12.5 ms"));
         assert!(html.contains("+900 KiB/h"));
         assert!(html.contains("<td>memory-growth</td>"));
-        assert!(html.contains("memory growth: rss up 900 KiB/h over a day"));
+        assert!(html.contains("memory growth: rss up 900 KiB/h since its start"));
     }
 }

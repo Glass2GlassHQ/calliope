@@ -17,8 +17,8 @@ const RECONNECT_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TelemetryReading {
-    // packets into every sink since the process started, frames plus a few control packets
-    pub sink_packets: u64,
+    // frames every sink processed since the process started
+    pub sink_frames: u64,
     // median process() time of the slowest decoder element
     pub decoder_p50_ns: Option<u64>,
 }
@@ -69,16 +69,11 @@ pub fn parse_observe_message(text: &str) -> Option<ObserveMessage> {
 
 fn parse_telemetry(message: &Value) -> Option<TelemetryReading> {
     let nodes = message["nodes"].as_array()?;
-    let edges = message["edges"].as_array()?;
-    let sink_ids: Vec<u64> = nodes
+    // g2g counts caps and eos in an edge's packets too, and a stream whose segments all fail still sends caps
+    let sink_frames = nodes
         .iter()
         .filter(|node| node["role"] == SINK_ROLE)
-        .filter_map(|node| node["id"].as_u64())
-        .collect();
-    let sink_packets = edges
-        .iter()
-        .filter(|edge| edge["to"].as_u64().is_some_and(|to| sink_ids.contains(&to)))
-        .filter_map(|edge| edge["packets"].as_u64())
+        .filter_map(|node| node["proc"]["count"].as_u64())
         .sum();
     let decoder_p50_ns = nodes
         .iter()
@@ -95,7 +90,7 @@ fn parse_telemetry(message: &Value) -> Option<TelemetryReading> {
         .filter_map(|node| node["proc"]["p50_ns"].as_u64())
         .max();
     Some(TelemetryReading {
-        sink_packets,
+        sink_frames,
         decoder_p50_ns,
     })
 }
@@ -143,9 +138,9 @@ mod tests {
     }
 
     #[test]
-    fn reads_sink_packets_and_decoder_latency() {
+    fn reads_sink_frames_and_decoder_latency() {
         let reading = telemetry(TELEMETRY);
-        assert_eq!(reading.sink_packets, 121);
+        assert_eq!(reading.sink_frames, 118);
         assert_eq!(reading.decoder_p50_ns, Some(2_500_000));
     }
 
